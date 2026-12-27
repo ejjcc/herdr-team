@@ -1,73 +1,58 @@
-# herdr-workspace-lead
+# herdr-team
 
-在 [Herdr](https://herdr.dev) 中协调多个 coding agent 的 Agent Skill。调用它的 agent 担任 leader：巡检各 agent 状态、派发任务并验收产物、处理阻塞、清理自己创建的资源。默认只管理 leader 所在的 Herdr workspace。
-
-## 能力
-
-| 流程 | 作用 |
-| --- | --- |
-| Patrol | 只读巡检：列出范围内每个 agent 的语义状态（`working` / `blocked` / `done` / `idle` / `unknown`）和阻塞原因 |
-| Dispatch and collect | 给已有 agent 命名并派活，或新开 tab 启动 helper；用固定模板写 brief，按产物文件验收 |
-| Unblock | 读取 `blocked` agent 的确认框或问题，交给用户决定，不代为回答 |
-| Cleanup | 核实完成情况后，只关闭本次编排创建的或用户点名的 tab |
-
-## 范围与权限边界
-
-- 调用方所在 workspace 内的 agent 默认可调用，按名字寻址（如 `bt-codex`），不依赖会变化的 pane ID。
-- 其他 workspace 的 agent 默认不可调用。只有用户点名该 agent，或授权该 workspace，才进入范围；不从上下文推断授权。
-- 不代答确认框、不打断 `working` 的 agent、不关闭非本次编排创建的资源、不停止 Herdr server。
-- 同一 checkout 最多一个写入者；并行写入使用独立 worktree。
-- 高风险改动由不同底层模型的 worker 交叉评审；多个评审结论不做多数表决，而是列出分歧。
-
-## 前置条件
-
-- Herdr 0.9.0 或更高版本（行为在 0.9.0 上验证）
-- `jq`
-- leader 必须运行在 Herdr 管理的 pane 内（`HERDR_ENV=1`）
-- 交互式 shell 为 zsh 或 bash（用于解析 alias）
+一个在 [Herdr](https://herdr.dev) 工作区中协调多个编程 Agent 的 Skill。协调者可以巡检状态，把任务分配给空闲的 Agent，监视报告和产物，并在 Herdr 重启后检查会话配置。
 
 ## 安装
 
 ```bash
-npx skills add ejjcc/herdr-workspace-lead
+npx skills add ejjcc/herdr-team --skill herdr-team
 ```
 
-也可以直接把仓库克隆到 agent 的 skills 目录，例如 `~/.claude/skills/herdr-workspace-lead`。
+手动安装时，把仓库克隆到客户端的技能目录，例如 `~/.claude/skills/herdr-team`。需要 Bash、Python 3.9 或更高版本、`jq` 和提供 `agent`、`pane`、`tab` 命令的 `herdr` CLI。启动脚本通过 Bash 或 Zsh 的交互式 shell 解析命令和别名。
 
-## 配置 helper 的启动 profile
+从 1.x 升级时，请把调用名改成 `herdr-team`，并把角色变量的前缀从 `HERDR_WORKSPACE_LEAD_` 改为 `HERDR_TEAM_`。有本地定制版本时，请先在独立项目里试用。
 
-helper 通过 launch profile 启动。profile 是交互式 shell 里的一个命令名：可以是携带模型环境变量和权限参数的 alias，也可以是 `claude`、`codex` 这类 agent 可执行文件。
+## 使用
 
-按角色选取 profile，优先级从高到低：
+在 Herdr 管理的 pane 中，向协调者发出指令。可以从只读巡检开始。
 
-1. 用户在任务中指定的 profile
-2. 角色对应的环境变量
-3. 自动发现：`scripts/list_profiles.sh` 列出本机 shell 中所有能启动 Herdr 可识别 agent 的 alias 和可执行文件（只输出名称，不输出 alias 定义）
+> 用 herdr-team 巡检当前工作区，列出每个标签页的任务、状态和阻塞原因。不要发送输入或关闭标签页。
 
-| 角色 | 环境变量 | 适用任务 |
-| --- | --- | --- |
-| Executor | `HERDR_WORKSPACE_LEAD_EXECUTOR_PROFILE` | 执行命令、检索资料、代码修改、测试、机械性多步操作 |
-| Writer | `HERDR_WORKSPACE_LEAD_WRITER_PROFILE` | 撰写文档、总结、把证据整理成文字 |
+需要并行工作时，指定每个任务的写入范围和验收标准。
+
+> 让一个 worker 在独立 worktree 里修复测试，另一个只读审查改动。汇总测试结果和分歧，等我确认后再提交。
+
+默认只管理当前工作区。跨工作区操作需要点名目标 Agent 或明确授权工作区。协调者不会向有人输入的 pane 写入任务，也不会自动关闭他人创建的标签页。
+
+## 配置
+
+启动配置由命令名和可选的普通参数组成。优先使用任务指定的命令，其次读取角色变量。未配置时，`scripts/list_profiles.sh` 会列出本机可用的命令与别名。
 
 ```bash
-# ~/.zshrc
-export HERDR_WORKSPACE_LEAD_EXECUTOR_PROFILE=codex
-export HERDR_WORKSPACE_LEAD_WRITER_PROFILE=claude
+export HERDR_TEAM_EXECUTOR_PROFILE=codex
+export HERDR_TEAM_WRITER_PROFILE=claude
 ```
 
-权限模式由 profile 本身决定，skill 不添加也不去除权限参数：
+- 权限由启动配置决定。脚本不追加跳过审批的参数。目录信任自动确认默认关闭，启用条件见 [启动说明](SKILL.md#folder-trust)。
+- 报告、已读记录和启动记录默认保存在 `~/.cache/herdr-team`。用 `HERDR_TEAM_HOME` 指定独立目录，确保协调者和 worker 指向同一位置。
+- 启动记录可能包含会话 ID 和命令参数。凭据由客户端或本机凭据管理工具提供，不要把密钥写在参数、任务书或报告里。
+- 恢复脚本默认只检查。应用前核实目标会话、启动命令和权限，详见[恢复说明](references/restart-restore.md)。
 
-- 跳过确认的 profile：helper 不会因 Bash 确认而停住，此时 brief 中的写入边界是唯一约束。
-- 需要确认的 profile：helper 每次遇到确认框会进入 `blocked`，由 leader 转交用户处理。
+## 工作流
 
-## 目录结构
+| 目标 | 入口 |
+| --- | --- |
+| 巡检、派发、解除阻塞、清理 | [工作流程](references/workflows.md) |
+| 分层协作、报告分发、决策记录 | [L1–L3 协作](references/team-hierarchy.md) |
+| 监视状态和产物、定位失败 | [监控与重试](references/monitoring.md) |
+| 检查和恢复重启后的会话 | [会话恢复](references/restart-restore.md) |
 
-```
-SKILL.md                    角色定义、范围规则、权限边界、状态模型
-references/workflows.md     Patrol / Dispatch / Unblock / Cleanup 的具体步骤
-references/monitoring.md    派活后的探测、失败分类、重试上限、停止条件
-scripts/list_profiles.sh    列出已配置和本机可发现的 launch profile
-scripts/start_helper.sh     在指定 pane 中用 profile 启动 helper 并命名
+## 本地验证
+
+在仓库根目录执行以下命令。测试使用模拟 Herdr 命令和临时目录，无需运行真实的 Agent。
+
+```bash
+python3 -B -m unittest discover -s scripts/tests
 ```
 
 ## License

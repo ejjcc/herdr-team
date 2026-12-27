@@ -39,8 +39,8 @@ candidates="$(
 )"
 
 jq -n \
-  --arg executor "${HERDR_WORKSPACE_LEAD_EXECUTOR_PROFILE:-}" \
-  --arg writer "${HERDR_WORKSPACE_LEAD_WRITER_PROFILE:-}" \
+  --arg executor "${HERDR_TEAM_EXECUTOR_PROFILE:-}" \
+  --arg writer "${HERDR_TEAM_WRITER_PROFILE:-}" \
   --arg c "$candidates" '
   {
     configured: {

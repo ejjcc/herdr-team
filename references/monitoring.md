@@ -1,4 +1,4 @@
-# Herdr Workspace Lead monitoring and failure handling
+# Herdr Team monitoring and failure handling
 
 Covers the span between dispatch and collection: how to learn a worker's real state, how to classify a failure, and when to stop. The installed `herdr` binary overrides examples here when syntax changes (verified on 0.9.0).
 
@@ -58,8 +58,9 @@ A worker that stops quietly (gateway truncation, process exit, approval prompt) 
 - The watch is event-driven: print one line only on a state change (`idle`, `done`, `blocked`, `unknown`, disappeared from `agent list`) or an artifact signal (file appears, becomes non-empty, mtime updates). Do not print every round.
 - "Back to `idle`/`done` with no artifact" must be reported. A watch that only looks at the artifact file waits until timeout while the worker has long stopped.
 - Act on every watch line: verify the artifact, resume, relay the blocker, or escalate.
-- On Claude Code, implement the watch with the `Monitor` tool: one call per worker, a shell loop that reads `herdr agent get <pane-id>` and checks `test -s <artifact>` plus mtime, sleeping at least 30 seconds. Do not block the foreground on `agent wait`; while blocked the leader can neither answer the user nor see other workers.
-- Address waits and watches by pane ID, not by name. Renaming a `working` agent does not interrupt it, but every in-flight `agent wait` / `agent prompt --wait` addressed by the old name fails with `agent_not_running`; a wait addressed by pane ID survives the rename (verified on 0.9.0, 2026-09-21).
+- Run `scripts/watch_agent.sh --until-attention <pane-id> [artifact-path]` in the background. It exits when the worker disappears, becomes blocked, or settles with a missing or empty expected artifact. Without an artifact path, check completion separately using the worker's report or the normal wait command. Stop the watch after collection.
+- For [layered teams](team-hierarchy.md), also run `scripts/watch_reports.py --coordinator <name> --until-event` in the background. Restart after each batch. A worker can exit without writing a report, so retain the per-worker watch.
+- Address waits and watches by pane ID, not by name. Renaming a `working` agent does not interrupt it, but every in-flight `agent wait` / `agent prompt --wait` addressed by the old name fails with `agent_not_running`; a wait addressed by pane ID survives the rename.
 
 ## Failure classes
 
@@ -71,7 +72,7 @@ Classify first. The three classes differ completely in retry value.
 | Deterministic | 401/403 auth failure, 404 model not found, 400 parameter rejected, context limit exceeded | Never retry unchanged. Fix the profile or configuration, then restart |
 | Task | Output misses the bar, drifts, or fails verification | Correct once. Still failing: report. Repeated failure usually means the brief is ambiguous; rewording beats retrying |
 
-- Gateways and internal models jitter routinely. One transient failure is neither a reason to report nor a task failure.
+- Honor the retry delay supplied by a provider. Confirm a failed turn before retrying so the worker does not repeat a successful write.
 - Do not switch to a weaker profile just to get around a failure; that trades output quality for availability. If the profile changed, say which model produced the result. No silent substitution.
 - Five cumulative transient failures on one worker: stop, treat that source as unavailable, report.
 - Transient retries do not count toward the [stop conditions](#stop-conditions).
@@ -127,7 +128,7 @@ Step 2 applies only when `explain` reports `state: unknown` with a viewer-overla
 
 ## Notify the user
 
-When a decision needs the user, raise a notification as well as writing it in the conversation; the user may not be looking at this pane.
+Respect the user’s notification settings. When a decision requires immediate attention and notifications are enabled, include the task and its location.
 
 ```bash
 herdr notification show "<what the user must do>" --body "<where: workspace / tab>" --sound request

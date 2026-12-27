@@ -1,125 +1,71 @@
 ---
-name: herdr-workspace-lead
+name: herdr-team
+description: 'Coordinate coding agents in Herdr. Use when the user requests a workspace patrol, dispatch to workers, L1–L3 coordination, report collection, unblocking, recovery after a restart, or cleanup of Herdr tabs, panes and worktrees. Limit the task to the current workspace unless the user names another agent or authorizes another workspace. Skip ordinary single-agent work.'
 metadata:
-  version: 1.1.0
-description: Coordinate, inspect, dispatch, unblock, and safely clean up multiple coding agents inside Herdr. Every agent in the caller's workspace is callable by default and is addressed by name; agents in other workspaces are callable only when the user names the agent or authorizes that workspace. Use when the user explicitly asks to manage Herdr agents, tabs, workspaces, or worktrees, run a Herdr fleet patrol, or invokes herdr-workspace-lead. Do not use for ordinary single-agent work.
+  version: 2.0.0
 ---
 
-# Herdr Workspace Lead
+# Herdr Team
 
-Act as the leader for coding agents running in Herdr. Herdr is the transport and lifecycle layer; each worker remains an independent terminal agent.
+The **leader** resolves scope, dispatches work and verifies results. A **worker** is any agent receiving a task. A **helper** is a worker this orchestration started. Track which tabs and worktrees belong to this task so cleanup can leave other sessions intact.
 
-Roles:
+## Preflight and scope
 
-- **Leader**: the agent running this skill. It resolves scope, dispatches work, verifies results, and cleans up.
-- **Worker**: any agent the leader dispatches work to, including agents someone else started.
-- **Helper**: a worker this orchestration started. Only helpers follow [Launching helpers](#launching-helpers). Cleanup may close a helper's tab unprompted, never the tab of a worker someone else started.
+1. Check `test "${HERDR_ENV:-}" = 1` and confirm `HERDR_WORKSPACE_ID` and `HERDR_PANE_ID` are available. Stop outside a managed pane. Use the installed `herdr --skill` and command help for syntax.
+2. Identify the requested action. A status request is read-only. Use [Patrol](references/workflows.md#patrol) to inspect live state without prompting, naming, starting or closing anything.
+3. Default to the caller's workspace. The user can grant access to one agent by name or pane ID for this task, or to a workspace by ID, label or number. Resolve labels with `herdr workspace list`. An explicit fleet-wide request covers the session. Never infer additional scope from a matching name or an earlier conversation.
+4. Scope every inventory, read, prompt and cleanup operation. Use `herdr pane list --workspace "$ws"` and `herdr tab list --workspace "$ws"`. Filter `herdr agent list` JSON by `.workspace_id` before displaying results. For an individual grant, filter to that agent alone. Resolve ambiguity before acting.
+5. Read actual IDs from JSON. Include the workspace ID, label and source of authorization in the report.
 
-## Mandatory preflight
+## Addressing and state
 
-1. Run `test "${HERDR_ENV:-}" = 1`. If it fails, stop and explain that the leader must run inside a Herdr-managed pane. Do not control a focused Herdr session from outside it.
-2. Use the installed Herdr binary as the syntax authority. If the official `herdr` skill is available, follow it for control semantics. Otherwise read `herdr --skill` and the relevant command-group help.
-3. Resolve the management scope (see [Scope](#scope)) before any inventory. Every list, read, dispatch, and cleanup command runs inside that scope.
-4. Inspect live state and parse IDs from JSON responses. Never infer an ID from sidebar position or examples.
-5. Determine the requested mode and authority before mutating anything. A status or inspection request is read-only.
+Use agent commands for recognized workers. Use pane commands for terminal processes and shell input. Check the live tab label and agent name before assigning a new task. Choose a unique name matching `[a-z][a-z0-9_-]{0,31}`, such as `api-review`. Rename a worker with `herdr agent rename <pane-id> <name>` and update its task label with `herdr tab rename <tab-id> "<label>"` when authorized. Reuse the existing name for a continuation.
 
-## Scope
+A tab label is display text. Address prompts by agent name or pane ID. Use pane IDs for watches and waits because a rename can break a wait addressed by the old name. Never prompt a pane where a person types, including a coordinator's pane.
 
-Scope decides which agents the leader may call. Calling an agent means prompting it and reading its output.
-
-- **Every agent in the caller's workspace is callable by default**: `$HERDR_WORKSPACE_ID`. This includes agents this orchestration did not create. Do not ask for per-agent permission before dispatching to one.
-- **Agents in other workspaces are not callable by default.** They are neither listed, read, prompted, nor closed. There are exactly two ways one becomes callable:
-  1. **The user names that agent** for the task at hand, by agent name or pane ID. The grant covers that agent and that task only.
-  2. **The user authorizes a workspace**, by ID (`w4`), number, or label (`ai-coding`), or asks for the whole session (`all workspaces`, `fleet-wide`, `全部 space`). The grant covers every agent in the named workspaces and lasts for the current conversation unless the user narrows it.
-- **Never infer a cross-workspace grant.** A task that would merely benefit from another workspace's agent, an agent whose name resembles the one requested, or an authorization given in an earlier conversation does not count. Ask instead.
-- Resolve a workspace label or number to an ID with `herdr workspace list`; never guess the mapping.
-- **State the scope in every report**: workspace ID and label, and whether each workspace is the default or user-authorized.
-- **Cross-scope evidence stays read-only**. If a task requires context from another workspace (for example a worker was moved there), read it and say so, but do not call or manage it without a grant.
-
-`herdr pane list --workspace <id>` and `herdr tab list --workspace <id>` filter natively. `herdr agent list` has no workspace filter (verified on 0.9.0); filter its JSON by `.workspace_id` instead of reading the unfiltered fleet.
-
-## Addressing agents by name
-
-The user should be able to say "have `bt-codex` do X" without first looking up where that agent lives. Pane IDs change when panes move; names do not.
-
-- Before the first dispatch in a conversation, list the callable agents and give every unnamed one a name: `herdr agent rename <pane-id> <name>`. Naming sends no input to the agent and does not interrupt it, but an in-flight `agent wait` or `agent prompt --wait` addressed by the old name fails with `agent_not_running`; rename before dispatch, or address waits by pane ID.
-- Name by purpose, not position (`bt-codex`, `doc-writer`, `reviewer`). Names must match `[a-z][a-z0-9_-]{0,31}` and be unique among live agents. Map a spoken name such as "BT Codex" to its valid form (`bt-codex`) and tell the user the mapping once.
-- Start new helpers with their name already set (`herdr agent start <name> ...`).
-- A pane label is display-only and is not an address: `herdr agent prompt <pane-label>` does not resolve. Only the agent name or the pane ID does.
-- After naming, address and report agents by name. A name lasts as long as the agent process; rename after a restart.
-- Patrol stays read-only: report unnamed agents and the name you would assign, and rename only when the request includes dispatch or the user asks for it.
+| State | Action |
+| --- | --- |
+| `working` | Leave the worker running unless cancellation is authorized. |
+| `blocked` | Read the visible prompt. Follow [Unblock](references/workflows.md#unblock). |
+| `idle`, `done` | Check the latest result and expected artifact before reuse. |
+| `unknown` | [Diagnose the state](references/monitoring.md#diagnosing-unknown) before sending input. |
 
 ## Launching helpers
 
-Every helper starts through a launch profile: a command name in the user's interactive shell, usually an alias that carries the model environment and permission flags, or a plain agent executable such as `claude` or `codex`. A profile may carry plain arguments after the command name, such as a launcher that takes a model name: `<launcher> <model>`. Pass the whole profile as one quoted argument.
+Choose a profile in this order. Use the user's explicit selection, then the role variable, then discovery with `scripts/list_profiles.sh`. If discovery returns one suitable candidate, use it and report the choice. If several are suitable, ask once. A profile is a command or shell alias with optional plain arguments, passed as one quoted string. Never print alias definitions or put credentials in arguments. Preserve the user's configured permission mode.
 
-- **Resolve the profile per role**, first match wins:
-  1. A profile the user names for the task.
-  2. The role's environment variable (see the table below).
-  3. Discovery: `scripts/list_profiles.sh` lists the configured profiles and every alias or executable in the local shell that starts an agent kind Herdr can detect. With one candidate, use it and name it in the report. With several, ask the user once per conversation and suggest exporting the role variable so the question does not recur.
-- **How**: run `scripts/start_helper.sh <name> <profile> <pane-id>`. It checks that the profile exists in the user's shell, starts it with `herdr pane run`, waits for agent detection, and names the agent. Do not use `herdr agent start --kind` for helpers: it cannot carry alias environment variables. Never print an alias definition; it can embed tokens.
-- **One-step wrapper**: where the device provides a wrapper that creates the helper's tab in the caller's workspace, starts a model launcher through `start_helper.sh`, names the agent, and sends the brief without waiting, prefer it. The brief rules below still apply. Keep each model in the harness its launcher selects (for example GPT models in Codex, other models in Claude Code). When a model fails there (for example, it reports no tools), find the cause or pick a sibling model that works in that harness; do not move it to the other harness.
-- **Permission mode comes with the profile.** A profile that skips approval prompts keeps a helper from stalling on Bash approvals; an allowlist does not help, because workers compose compound commands (`mkdir … && cmd > file`, `… | python3 -c`) that never match a prefix rule. A profile with approvals is stricter: its helper turns `blocked` at each prompt and goes through Unblock. Use the resolved profile as is; do not ask about permission mode per dispatch and do not add or strip permission flags.
-- **Where**: each helper gets its own tab in the scoped workspace (`herdr tab create --no-focus`, then start in its root pane). The leader's tab never holds more than two panes: the leader and at most one short-lived helper. Count before splitting; when in doubt, create a tab.
-- **The brief is the gate that always applies**: write the mutation boundary (writable paths, no git, no messages, no external writes) into every brief, and verify it afterwards from outside the transcript (`git status`, file listing). For a helper without approval prompts, the brief is the only gate.
-- This covers helpers the orchestration starts. Do not change the permission mode of an agent someone else started.
+| Role | Variable | Verification |
+| --- | --- | --- |
+| Executor | `HERDR_TEAM_EXECUTOR_PROFILE` | For research, commands, edits and tests, check the artifact, diff and exit status. |
+| Writer | `HERDR_TEAM_WRITER_PROFILE` | For documents and summaries, provide verified sources, structure and limits. Check the full text against the evidence. |
 
-### Choose the profile by role
+Give each helper a background tab in the scoped workspace. Keep at most two panes in the leader's tab. To launch in the caller's workspace, run `scripts/launch_helper.sh <name> "<profile>" [brief]`. It returns the tab, pane, state and `dispatched` flag. A blocked or busy helper receives no brief. For an existing empty pane, use `scripts/start_helper.sh <name> "<profile>" <pane-id>`. Read the [dispatch workflow](references/workflows.md#dispatch-and-collect) before sending work.
 
-Pick the role from what the worker has to produce, not from habit:
+### Folder trust
 
-| Role | Variable | Fits | Leader follow-up |
-| --- | --- | --- | --- |
-| Executor | `HERDR_WORKSPACE_LEAD_EXECUTOR_PROFILE` | Running commands, searching and collecting material, repo exploration, code edits, tests, mechanical multi-step work | Verify claimed artifacts and exit status |
-| Writer | `HERDR_WORKSPACE_LEAD_WRITER_PROFILE` | Writing documents, summaries, weekly reports, turning collected evidence into prose | Read the full text against the source material; writers tend to add facts that are not in the evidence and to overrun length |
+Leave approvals and trust prompts for the user unless the current task already grants that exact decision. A user may explicitly enable automated folder trust for new helpers with `HERDR_TEAM_AUTO_TRUST=1` and a readable `${HERDR_TEAM_CONFIG:-$HOME/.config/herdr-team}/trust-blacklist`. Never enable it on the user's behalf.
 
-Key judgments, and the final check of anything delivered to management or outside the team, stay with the leader. Do not send evidence gathering to a writer profile or long-form writing to an executor profile just because that agent is already idle.
+With this option, an empty exclusion file allows **every** recognized folder. Each non-comment line excludes an absolute path or a path starting with `~/`. A trailing `/**` excludes descendants too. An ancestor of any excluded path is also excluded. The parser checks the effective repository root, resolves symlinks and verifies the highlighted option. Missing or invalid rules, ambiguous screens and unrelated prompts stay blocked. Inspect `trust` in the result before continuing.
 
-## Authority boundaries
+## Dispatch and verification
 
-Being callable covers prompting an agent and reading its output, nothing more. The limits below apply to every agent, in the default scope or under a grant.
+- State the objective, read and write boundaries, verification command, return path and restrictions on external actions in each [brief](references/workflows.md#submit-bounded-work). Every worker inherits the parent task's authorization limits.
+- Allow at most one writer per checkout. Give parallel writers separate Git worktrees and branches. Reviewers may share a checkout read-only. Preserve unrelated changes and stage only files owned by the task.
+- Attach a [background watch](references/monitoring.md#background-watch) to each worker. Check that the expected artifact exists, is non-empty and was updated after dispatch. Verify important claims outside the transcript. A quiet terminal alone proves nothing.
+- For high-impact changes or a requested cross-check, seek independent review using a different underlying model when available. Report limitations and disagreements with evidence. The leader makes the final assessment.
+- When changing a launcher, keep the same client and resume the original session where supported. Check the session ID, live model and permissions. If a different client is required, hand off verified progress and remaining work explicitly.
 
-- Use unique live agent names, or explicit pane IDs where no name exists yet. Prefer `--current` for the caller and `--no-focus` for background work.
-- Use `herdr agent ...` for recognized agents. Use `herdr pane ...` only for raw terminals, shells, tests, and servers.
-- Never answer an approval, permission prompt, or material design choice merely because an agent is `blocked`. Read the UI and ask the user unless the current request already contains the exact decision and authority.
-- Never interrupt a `working` agent unless the user explicitly requests cancellation or the task has a concrete, evidenced failure condition.
-- Never close a workspace, tab, pane, or session that this orchestration did not create unless the user explicitly names it for closure. Never run `herdr server stop` as cleanup.
-- Never act on a pane outside the callable scope, even if it appears in an unfiltered listing or its name matches what the user said. When two workspaces hold agents with the same name, the one in the caller's workspace wins; the other needs a grant.
-- Respect repository instructions and the parent task's authorization. Do not hardcode a branch, commit target, or push policy into worker prompts. A profile without approval prompts removes the prompt, not the task's authorization: a helper may still only do what the parent task allows, and the brief says so.
+## Layered teams
 
-## State model
+Use [L1–L3 coordination](references/team-hierarchy.md) when the user requests a layered team or report-based handoffs. L3 coordinates and checks decisions, L2 handles complex tasks, and L1 handles routine work. Keep project decisions with the project and personal configuration local.
 
-Use Herdr's semantic state instead of guessing from terminal silence:
+At coordinator startup, after compaction and on resume, verify the coordinator name and run `scripts/watch_reports.py --coordinator <name> --until-event` in the background. Restart the watch after processing each batch. Each worker writes a report using `scripts/report.sh --coordinator <name>` with the status, task, agent and title specified in its brief. For read-only summaries use `scripts/report_index.py`. Keep the individual worker watches active until collection.
 
-- `working`: active; leave it alone unless cancellation is authorized.
-- `blocked`: approval or question UI; inspect and escalate the decision.
-- `done`: background work settled but has not been viewed.
-- `idle`: ready for input and already seen.
-- `unknown`: unclassified; it does not prove completion.
+## Recovery and cleanup
 
-CLI reads do not mark work as seen. A quiet terminal is not completion evidence.
-
-## Concurrency safety
-
-- Allow at most one writer per Git checkout.
-- Read-only reviewers may share a checkout if their prompt forbids edits.
-- Give parallel writers separate Git worktrees and branches. Never tell multiple agents to commit into the same working tree.
-- Require workers to preserve unrelated changes and stage only files they own. Never instruct them to use destructive reset/checkout commands or blind `git add .` in a shared checkout.
-- Treat each worker's output as evidence, not authority. The leader verifies important claims before reporting completion.
-- For a change whose failure is costly (architecture, security boundary, data migration), or when the user asks for cross-checking, have it reviewed by a worker running a different underlying model than the implementer. Judge by the model each worker actually reaches, not by agent kind or endpoint. If only a same-model review is possible, do it and say in the report that verification strength is limited; do not skip the review and do not substitute silently.
-- Do not settle several reviewers' conclusions by majority vote. List the disagreements with each side's position and where to ask for the reasoning; two agreeing reviewers that share a model share its blind spots. Rerunning finished work on another agent is a redo, not a review.
-
-## Workflow routing
-
-Read only the relevant section of [references/workflows.md](references/workflows.md):
-
-- **Patrol**: inventory agents in scope and report status without changing them.
-- **Dispatch and collect**: name and prompt an existing callable agent, or create a pane or worktree in scope and start a named helper; submit bounded work and collect the result.
-- **Unblock**: inspect a blocked or idle agent in scope and proceed only within existing authority.
-- **Cleanup**: verify completion and close only resources that are in scope and owned by this orchestration. Close a helper when the user goal it serves is complete, not when one round settles; keep it open while it waits on an external thread or a likely follow-up, and reuse it for follow-ups.
-
-After every dispatch, read [references/monitoring.md](references/monitoring.md): probes and background watch, failure classes and retry limits, silent gateway truncation, `unknown` diagnosis, error codes, user notification, and stop conditions.
+- After a Herdr restart, inspect session drift with `scripts/restore_after_restart.py --workspace <id> --dry-run`. Use the [recovery procedure](references/restart-restore.md) before any authorized `--apply`. Never restart the calling pane or interrupt active work.
+- Keep helpers available for follow-ups and pending decisions. Follow [Cleanup](references/workflows.md#cleanup) once the goal is complete. Only close tabs created by this orchestration or explicitly named for closure by the user. Never stop the Herdr server as cleanup.
 
 ## Reporting
 
-Report in the user's language. Open with the scope (workspace ID, label, default or specified). For multiple agents, use a compact table with target, location, semantic state, current result, blocker, and next action. Separate verified facts from worker claims and mention any action still awaiting user approval.
+Use the user's language. Start with the scope and outcome. For multiple workers, show the visible tab label, agent name if different, current state, verified result, blocker and next action. Separate worker claims from independent checks. Avoid exposing session IDs, private paths or transcript content unless needed for the user's next action.

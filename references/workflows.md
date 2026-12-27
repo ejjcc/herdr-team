@@ -1,4 +1,4 @@
-# Herdr Workspace Lead workflows
+# Herdr Team workflows
 
 The installed `herdr` binary and official `herdr` skill override examples here when syntax changes.
 
@@ -18,7 +18,7 @@ Patrol is read-only unless the user also requests management actions. It covers 
    ```bash
    ws="${HERDR_WORKSPACE_ID}"            # default: caller's workspace
    # user named a workspace by label/number: resolve it, never guess
-   # ws=$(herdr workspace list | jq -r '.result.workspaces[] | select(.label=="ai-coding") | .workspace_id')
+   # ws=$(herdr workspace list | jq -r '.result.workspaces[] | select(.label=="demo-project") | .workspace_id')
    herdr tab list --workspace "$ws"
    herdr pane list --workspace "$ws"
    herdr agent list | jq --arg ws "$ws" '.result.agents |= map(select(.workspace_id==$ws))'
@@ -38,7 +38,7 @@ Patrol is read-only unless the user also requests management actions. It covers 
    herdr agent read <target> --source recent-unwrapped --lines 120
    ```
 
-4. Report the scope, then what is `working`, `blocked`, `done`, `idle`, or `unknown`, listing each agent by name. For an unnamed agent, show its pane ID and the name you would assign. Do not send prompts, keys, interrupts, renames, or close commands during a status-only patrol. Do not list or read panes outside the callable scope.
+4. Report the scope, then what is `working`, `blocked`, `done`, `idle`, or `unknown`, listing each agent by name. Include the visible tab label and suggested name for an unnamed agent. Do not send prompts, keys, interrupts, renames, or close commands during a status-only patrol. Do not list or read panes outside the callable scope.
 
 ## Dispatch and collect
 
@@ -61,32 +61,36 @@ herdr agent list | jq -c --arg ws "$ws" \
   '.result.agents[] | select(.workspace_id==$ws) | {pane_id, name, agent, agent_status}'
 
 # name the unnamed ones by purpose; this sends no input to the agent
-herdr agent rename w5:p3 bt-codex
-herdr agent get bt-codex          # confirm the name resolves
+herdr agent rename "$pane" api-review
+herdr tab rename "$tab" "API review"
+herdr agent get api-review          # confirm the name resolves
 
-herdr agent prompt bt-codex "<bounded task>" --wait --timeout 300000
+herdr agent prompt api-review "<bounded task>" --wait --timeout 300000
 ```
 
-Names must match `[a-z][a-z0-9_-]{0,31}`; the CLI rejects anything else, so map a spoken name ("BT Codex") to `bt-codex`. A pane label is not an address. If the target is `working`, do not prompt over it unless the user asked to queue or steer that agent; if it is `blocked`, follow Unblock instead.
+Names must match `[a-z][a-z0-9_-]{0,31}`; the CLI rejects anything else, so map a spoken name ("API Review") to `api-review`. A pane label is not an address. If the target is `working`, do not prompt over it unless the user asked to queue or steer that agent; if it is `blocked`, follow Unblock instead.
 
 ### Start a helper
 
 Keep the caller focused and preserve its working directory. Give the helper its own tab, then start it through the launch profile resolved for its role (see "Launching helpers" in `SKILL.md`):
 
 ```bash
-skill_dir=<absolute path of this skill's directory>
+# Set skill_dir to the absolute path of the installed skill.
 "$skill_dir"/scripts/list_profiles.sh    # configured profile per role, local candidates
 
 tab=$(herdr tab create --workspace "$ws" --label collector --cwd "$PWD" --no-focus)
 helper_pane=$(printf '%s\n' "$tab" | jq -r '.result.root_pane.pane_id')
 # start_helper.sh <name> <profile> <pane-id> [timeout-seconds]
-"$skill_dir"/scripts/start_helper.sh collector "$HERDR_WORKSPACE_LEAD_EXECUTOR_PROFILE" "$helper_pane"
-"$skill_dir"/scripts/start_helper.sh doc-writer "$HERDR_WORKSPACE_LEAD_WRITER_PROFILE" "$helper_pane2"
+"$skill_dir"/scripts/start_helper.sh collector "$HERDR_TEAM_EXECUTOR_PROFILE" "$helper_pane"
+# For a writer, create another tab and pass the writer profile.
+"$skill_dir"/scripts/launch_helper.sh doc-writer "$HERDR_TEAM_WRITER_PROFILE"
 ```
+
+Use the single-command launcher only for the caller’s workspace. In another authorized workspace, create the tab there and pass its returned pane to `start_helper.sh`.
 
 One helper per tab. Agent output contains code blocks and diffs that wrap badly at half width, and a tab carries its own agent state indicator, so the user reads the fleet from the tab bar. Only for a single short-lived helper, and only while the leader's tab still has one pane, may it go into a sibling pane instead: `herdr pane split --current --direction right --cwd "$PWD" --no-focus`, pane ID from `.result.pane.pane_id`.
 
-The script prints `{name, profile, pane_id, agent, agent_status}` and exits 3 when the profile is not found in the user's shell; pick another candidate from `list_profiles.sh` or ask the user instead of falling back to `herdr agent start --kind`, which cannot carry alias environment variables. `agent_status: blocked` means the helper opened on a prompt such as folder trust or an approval; follow Unblock before dispatching to it.
+`start_helper.sh` prints `{name, profile, pane_id, agent, agent_status, trust}` and exits 3 when the profile is not found in the user's shell; pick another candidate from `list_profiles.sh` or ask the user instead of falling back to `herdr agent start --kind`, which cannot carry alias environment variables. `agent_status: blocked` means the helper opened on a prompt such as folder trust or an approval; follow Unblock before dispatching to it.
 
 Resolve the profile as described in "Launching helpers" in `SKILL.md`: the user's choice, then the role variable, then discovery. Names must be unique and match `[a-z][a-z0-9_-]{0,31}`.
 
@@ -111,6 +115,7 @@ A worker is a separate process with none of the leader's context, and it may be 
 **Return** Write the result to `<artifact path>`; reply only with that path and done/blocked, then stop.
 ```
 
+- For a layered team, replace **Return** with the exact [report command](team-hierarchy.md) and allow the report directory in the write scope. Never prompt the coordinator to send a result.
 - Omit **Read first** when there is no brief file; the other five labels are mandatory. Keep labels as bold inline text, not `##` headings, and put paths, commands, and literals in backticks.
 - **Scope** always carries both lines. Stating only the writable paths lets the worker treat every unmentioned path as allowed.
 - The mutation boundary in the brief always applies, and for a helper without approval prompts it is the only gate. Relax the git/messages/external-writes line only as far as the parent task authorized. Do not inject unrelated policies such as committing to `master` or pushing.
